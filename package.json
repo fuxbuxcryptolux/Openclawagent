@@ -1,0 +1,17 @@
+{
+  "name": "openclaw-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenClaw agent runner — polls Supabase for tasks and manages the GitHub PR workflow",
+  "main": "run-task.js",
+  "scripts": {
+    "start": "node server.js",
+    "run-once": "node run-task.js",
+    "loop": "while true; do node run-task.js; sleep 20; done"
+  },
+  "dependencies": {
+    "@octokit/rest": "^21.0.0",
+    "@supabase/supabase-js": "^2.45.0",
+    "express": "^4.19.0"
+  }
+}
