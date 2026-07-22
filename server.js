@@ -23,6 +23,26 @@ const { createClient } = require("@supabase/supabase-js");
 const { Octokit } = require("@octokit/rest");
 
 const app = express();
+
+// CORS: Emergent's dashboard runs at a different origin than
+// agent.lastscrap.buzz, so the browser needs explicit permission via
+// these headers before it'll let the frontend read the response.
+// This must also allow the Cloudflare Access headers through preflight
+// (CF-Access-Client-Id / CF-Access-Client-Secret) or the browser will
+// strip the actual request before it ever reaches Access or this server.
+app.use((req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", process.env.CORS_ALLOWED_ORIGIN || "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, CF-Access-Client-Id, CF-Access-Client-Secret"
+  );
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(204);
+  }
+  next();
+});
+
 app.use(express.json());
 
 const supabase = createClient(
@@ -101,13 +121,49 @@ app.post("/api/tasks/:id/approve", async (req, res) => {
     return res.status(400).json({ error: "Task has no associated PR number." });
   }
 
+  // Check if the PR is already merged (e.g. merged manually on GitHub)
   try {
-    await octokit.pulls.merge({
+    const { data: pr } = await octokit.pulls.get({
       owner: GITHUB_OWNER,
       repo: GITHUB_REPO,
       pull_number: task.pr_number,
-      merge_method: "squash",
     });
+    if (pr.merged) {
+      // Already merged — just update Supabase status and return
+      const { data: updated } = await supabase
+        .from("tasks")
+        .update({ status: "approved", updated_at: new Date().toISOString() })
+        .eq("id", id)
+        .select()
+        .single();
+      await supabase.from("agent_logs").insert({
+        task_id: id,
+        message: `PR #${task.pr_number} was already merged — status synced to approved.`,
+        level: "info",
+      });
+      return res.json(updated);
+    }
+  } catch (err) {
+    // If we can't check, proceed with the merge attempt
+  }
+
+  try {
+    // Try squash first, fall back to merge if not enabled on the repo
+    try {
+      await octokit.pulls.merge({
+        owner: GITHUB_OWNER,
+        repo: GITHUB_REPO,
+        pull_number: task.pr_number,
+        merge_method: "squash",
+      });
+    } catch (squashErr) {
+      await octokit.pulls.merge({
+        owner: GITHUB_OWNER,
+        repo: GITHUB_REPO,
+        pull_number: task.pr_number,
+        merge_method: "merge",
+      });
+    }
   } catch (err) {
     // Common cause: branch protection requires a review/check that
     // hasn't completed yet. Surface it rather than silently failing.

@@ -5,6 +5,17 @@
  * REPO_PATH (already checked out on the task's branch by github-agent.js
  * before this is called — see run-task.js for ordering).
  *
+ * IMPORTANT — Termux/Ubuntu split:
+ * The `claude` CLI's native binary isn't available for Android's Bionic
+ * libc, only real Linux glibc/musl. So it's installed inside a
+ * proot-distro Ubuntu container (`proot-distro install ubuntu`), not on
+ * stock Termux where this script (and the rest of run-task.js) runs.
+ * That means we can't just execFileSync("claude", ...) directly — we
+ * have to shell out through `proot-distro login ubuntu` to reach it.
+ * proot-distro shares Termux's $HOME into the guest by default, so
+ * REPO_PATH (assumed to live under Termux's home, e.g.
+ * ~/openclaw-agent/repo) is visible at the same path inside Ubuntu too.
+ *
  * Uses `claude -p` (print/headless mode) with:
  *   --output-format json   - structured result incl. session_id, cost, is_error
  *   --allowedTools         - scoped to file edits + read-only shell, no
@@ -23,7 +34,7 @@
  * right shape for this setup.
  */
 
-const { execFileSync } = require("child_process");
+const { spawnSync } = require("child_process");
 
 const DEFAULT_ALLOWED_TOOLS = "Edit,Read,Write,Bash(npm test),Bash(npx tsc --noEmit)";
 const DEFAULT_MAX_TURNS = 40;
@@ -55,7 +66,17 @@ function runClaudeCodeTask(task, opts = {}) {
     "branch/commit/push/PR.",
   ].join("\n");
 
+  // Shell out through the Ubuntu container. proot-distro shares
+  // Termux's $HOME into the guest by default, so REPO_PATH is visible
+  // at the same path inside Ubuntu. Auth is handled by stored
+  // credentials in /root/.claude/ (set up via interactive `claude /login`).
   const args = [
+    "login",
+    "ubuntu",
+    "--work-dir",
+    repoPath,
+    "--",
+    "claude",
     "-p",
     prompt,
     "--output-format",
@@ -68,15 +89,30 @@ function runClaudeCodeTask(task, opts = {}) {
     String(maxTurns),
   ];
 
-  const raw = execFileSync("claude", args, {
-    cwd: repoPath,
+  const result = spawnSync("proot-distro", args, {
     encoding: "utf-8",
-    maxBuffer: 1024 * 1024 * 20, // 20MB, headroom for large diffs/output
+    maxBuffer: 1024 * 1024 * 20,
+    stdio: ["pipe", "pipe", "inherit"], // stderr visible in terminal, stdout captured
   });
+
+  if (result.error) {
+    throw new Error(`Failed to spawn proot-distro: ${result.error.message}`);
+  }
+
+  const raw = result.stdout || "";
+
+  // Find the JSON object in stdout — proot-distro may emit
+  // its own output before/after claude's JSON block
+  const jsonMatch = raw.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) {
+    throw new Error(
+      `No JSON found in Claude Code output.\nExit code: ${result.status}\nStdout: ${raw.slice(0, 500)}`
+    );
+  }
 
   let parsed;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(jsonMatch[0]);
   } catch (e) {
     throw new Error(`Failed to parse Claude Code JSON output: ${e.message}\nRaw: ${raw.slice(0, 500)}`);
   }
