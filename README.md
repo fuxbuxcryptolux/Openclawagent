@@ -1,4 +1,30 @@
-# OpenClaw Agent Scaffold
+# BADGER
+
+> *Built on a phone. Running on frustration.*
+
+BADGER is a personal AI-agent development hub that runs entirely from
+Termux on Android. It manages coding tasks through a human-in-the-loop
+pipeline: submit a task via the dashboard, the agent (Claude Code) works
+it on a feature branch, opens a PR, and you approve or reject from your
+phone.
+
+Built to escape the vibe-coding credit rat race. Runs on a Pro
+subscription via OAuth — no per-token billing.
+
+---
+
+## Stack
+
+- **Agent runner:** Node.js on Termux (Android)
+- **Claude Code:** Installed inside Ubuntu via proot-distro (required —
+  Claude Code's native binary doesn't run on Android's Bionic libc)
+- **Tunnel:** Cloudflare Tunnel → `agent.lastscrap.buzz`
+- **Auth:** Cloudflare Access (service token for dashboard, email OTP for human login)
+- **State:** Supabase (tasks, logs, files tables)
+- **VCS:** GitHub (fine-grained PAT, scoped to target repo only)
+- **Dashboard:** Emergent (BADGER aesthetic — bones, blood-red, distressed black)
+
+---
 
 ## Setup
 
@@ -6,74 +32,106 @@
 npm install
 ```
 
-## Env vars (`.env`, loaded via `termux-boot` or manually exported)
+### Env vars (`.env`)
 
 ```
-SUPABASE_URL=...
-SUPABASE_SERVICE_ROLE_KEY=...      # service role, never expose client-side
-GITHUB_TOKEN=...                    # fine-grained PAT, Contents+PRs write, scoped to one repo
-GITHUB_OWNER=...
-GITHUB_REPO=...
-REPO_PATH=/path/to/local/clone
-DASHBOARD_BASE_URL=https://your-emergent-app.example.com
+SUPABASE_URL=https://yourproject.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=...     # service role only — never client-side
+GITHUB_TOKEN=github_pat_...       # fine-grained PAT, Contents+PRs write
+GITHUB_OWNER=your-github-username
+GITHUB_REPO=your-repo-name
+REPO_PATH=/data/data/com.termux/files/home/openclaw-agent/repo
+PORT=3000
+CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-...  # from `claude setup-token` inside Ubuntu
 ```
+
+### Claude Code auth (one-time, inside Ubuntu)
+
+Claude Code's native binary requires real Linux glibc. Run it through
+proot-distro:
+
+```bash
+proot-distro login ubuntu
+claude /login   # select option 1 (Claude subscription)
+# complete browser auth flow, paste code back
+exit
+```
+
+Credentials are stored in Ubuntu's `/root/.claude/` and persist across
+headless `proot-distro login ubuntu -- claude ...` invocations.
+
+---
 
 ## Run
 
-One-off (for testing):
+### Dashboard backend (server.js)
 ```bash
-npm run run-once
+node --env-file=.env server.js
+```
+Serves on port 3000 behind `agent.lastscrap.buzz`.
+
+### Tunnel (separate session)
+```bash
+cloudflared tunnel run lastscrap-agent
 ```
 
-Supervisor loop (what you'd actually run on Termux, e.g. via `tmux` or `termux-services`):
+### Agent (manual trigger per task)
 ```bash
-npm run loop
+node --env-file=.env run-task.js
+```
+Claims one pending task, runs Claude Code, commits, pushes, opens PR,
+updates Supabase. Run this manually or set up a supervisor loop.
+
+---
+
+## API routes (server.js)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/tasks` | List tasks (filter: `?status=review`) |
+| GET | `/api/tasks/:id` | Single task |
+| GET | `/api/tasks/:id/logs` | Task log entries |
+| POST | `/api/tasks` | Create task `{ title, description }` |
+| POST | `/api/tasks/:id/approve` | Merge PR → status `approved` |
+| POST | `/api/tasks/:id/reject` | Close PR → status `rejected` |
+| GET | `/health` | Health check |
+
+All requests from the dashboard require Cloudflare Access service token
+headers:
+```
+CF-Access-Client-Id: ...
+CF-Access-Client-Secret: ...
 ```
 
-## Dashboard backend (`server.js`)
+---
 
-This is what runs on port 3000 behind `agent.lastscrap.buzz`. It's the
-API layer the dashboard frontend talks to:
+## Task prompt tips
 
-- `GET /api/tasks?status=review` — list tasks, optionally filtered
-- `GET /api/tasks/:id` — single task
-- `GET /api/tasks/:id/logs` — logs for a task
-- `POST /api/tasks` — create a task (`{ title, description }`)
-- `POST /api/tasks/:id/approve` — merges the task's PR (squash merge),
-  marks the task `approved`
-- `POST /api/tasks/:id/reject` — closes the PR without merging, marks
-  the task `rejected`
-- `GET /health` — for confirming the tunnel is routing correctly
+Claude Code needs something to commit — pure analysis tasks will fail
+at the commit step. Frame tasks to produce a file:
 
-**This app has no authentication of its own.** It relies entirely on
-Cloudflare Access sitting in front of the tunnel. Do not leave
-`agent.lastscrap.buzz` reachable without Access configured — anyone who
-finds the URL could hit `/api/tasks/:id/approve` and merge to `main`.
-Lock this down before the frontend goes further than a placeholder.
+✅ "Audit the codebase and write your findings to AUDIT.md"
+✅ "Add a player health regeneration mechanic to src/game/player.ts"
+❌ "Review the code and tell me what's wrong" (nothing to commit)
 
-Run it with `npm start`.
+---
 
-## Coding step: Claude Code
+## BADGER status labels
 
-`performTaskWork()` now runs headless Claude Code (`claude -p`) via
-`claude-code-runner.js`, on the branch already checked out, in
-`REPO_PATH`. Requirements:
+| Status | Display |
+|--------|---------|
+| pending | Feeling angsty... |
+| in_progress | Attacking... |
+| review | Assessing Damage... |
+| approved | Another One Bites the Dust... |
+| rejected | Rejected |
+| failed | Failed |
 
-- The `claude` CLI must be installed and authenticated in whatever
-  environment `run-task.js` executes in (Termux included — see
-  `code.claude.com/docs/en/headless` for setup).
-- Default tool scope is `Edit,Read,Write,Bash(npm test),Bash(npx tsc --noEmit)`
-  — no arbitrary shell access. Widen this in `claude-code-runner.js` if
-  a task type genuinely needs more, but scope narrowly rather than
-  reaching for `--dangerously-skip-permissions`.
-- `--max-turns 40` caps a single task run; raise it for tasks you expect
-  to be larger, but a runaway loop is bounded either way.
-- Cost (`total_cost_usd`) and `session_id` from each run are logged to
-  `agent_logs` so you can see spend per task from the dashboard.
+---
 
-## Branch protection reminder
+## Security notes
 
-This scaffold never merges anything — `openPullRequest` only opens a PR.
-The actual enforcement of human review lives in GitHub's branch
-protection settings on `main`, not in this code. Set that up in the repo
-settings: Settings → Branches → require PR review before merging.
+- `server.js` has no auth of its own — Cloudflare Access is the only gate
+- Never expose `agent.lastscrap.buzz` without Access configured
+- Service role key stays server-side only (`.env`, never in the dashboard frontend)
+- GitHub PAT is fine-grained and scoped to a single repo

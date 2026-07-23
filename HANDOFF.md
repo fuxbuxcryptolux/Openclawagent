@@ -1,58 +1,103 @@
-# OpenClaw — Handoff Notes for Emergent
+# BADGER — Handoff Notes for Emergent
 
 ## What this is
 
-OpenClaw is a personal AI-agent development hub. v1 scope: manage
-coding tasks for a single project (the LastScrap game repo) through a
-human-in-the-loop pipeline — submit a task, an agent (Claude Code)
-does the work on a branch, opens a PR, and a human approves or rejects
-it from this dashboard. Designed to generalize to multiple
-repos/projects later, but that's explicitly out of scope for v1.
+BADGER is a personal AI-agent development hub built and run entirely
+from an Android phone (Termux). It manages coding tasks for a target
+project (currently the LastScrap game repo) through a human-in-the-loop
+pipeline: submit a task, an agent (Claude Code) does the work on a
+branch, opens a PR, and the human approves or rejects it from this
+dashboard.
 
-## What's already built (backend, in this folder)
+**Identity:**
+- Name: BADGER
+- Motto: *Built on a phone. Running on frustration.*
+- Aesthetic: bones, blood-red accents, distressed textures, deep black field
 
-- `schema.sql` — Supabase tables (`tasks`, `agent_logs`, `agent_files`)
-  and an atomic task-claim function.
-- `server.js` — Express API the dashboard frontend should call. Routes:
-  `GET/POST /api/tasks`, `GET /api/tasks/:id`, `GET /api/tasks/:id/logs`,
-  `POST /api/tasks/:id/approve`, `POST /api/tasks/:id/reject`, `GET /health`.
-- `github-agent.js`, `claude-code-runner.js`, `run-task.js` — the agent
-  side. Runs on Termux, not part of what Emergent needs to build, but
-  useful context for what data will show up in `tasks`/`agent_logs`.
+## Status labels (use these everywhere, not the raw API values)
 
-## What Emergent needs to build
+| API value    | Display label                  |
+|--------------|-------------------------------|
+| pending      | Feeling angsty...             |
+| in_progress  | Attacking...                  |
+| review       | Assessing Damage...           |
+| approved     | Another One Bites the Dust... |
+| rejected     | Rejected                      |
+| failed       | Failed                        |
+| done         | Done                          |
 
-A frontend that talks to the `server.js` API above:
+## Dashboard components to build
 
-1. **Task list view** — pull `GET /api/tasks`, filterable by status
-   (`pending`, `in_progress`, `review`, `approved`, `rejected`, `failed`, `done`).
-2. **Task detail view** — task metadata + `GET /api/tasks/:id/logs`
-   rendered as a log stream (polling is fine for v1; real-time via
-   Supabase subscriptions is a nice-to-have, not required).
-3. **New task form** — posts to `POST /api/tasks` with `{ title, description }`.
-4. **Approve / Reject buttons** — only enabled when `status === 'review'`.
-   Approve calls `POST /api/tasks/:id/approve`, reject calls
-   `POST /api/tasks/:id/reject` with an optional `{ reason }`. Show the
-   `pr_url` prominently so the human can read the diff on GitHub before
-   deciding — the dashboard should never be the only place someone
-   judges a code change.
+### Task list ("The War Room")
+- Pull `GET /api/tasks`, filterable by status
+- Each task card shows title, status label (from table above), and time since last update
+- Status badge colors: pending → muted bone/grey, in_progress → blood-red pulse, review → amber, approved → dark green, failed/rejected → dim red
 
-## Deployment context (so Emergent doesn't need to guess)
+### Task detail ("Intel")
+- Task metadata: title, description, branch, commit, PR link, claimed timestamp
+- PR link styled prominently — "Inspect the damage on GitHub" — so human always reviews diff before approving
+- Approve button: "EXECUTE" (only enabled when status === 'review')
+- Reject button: "STAND DOWN" (only enabled when status === 'review')
+- Approve calls `POST /api/tasks/:id/approve`
+- Reject calls `POST /api/tasks/:id/reject` with optional `{ reason }`
 
-- Backend is served from Termux, exposed via Cloudflare Tunnel at
-  `agent.lastscrap.buzz`. Emergent's frontend should point its API
-  base URL there.
-- **No auth exists on the backend yet.** Cloudflare Access will be
-  configured in front of the tunnel before this goes further than
-  local testing — flag this if Emergent's build assumes an auth layer
-  that isn't there yet.
-- Single GitHub repo (LastScrap) for v1. `GITHUB_OWNER`/`GITHUB_REPO`
-  are fixed env vars on the backend, not something the frontend
-  selects — don't build a repo-picker UI for v1.
+### Damage Report (log stream)
+- Pull `GET /api/tasks/:id/logs`, poll every 3–5s while status is in_progress
+- Styled as a heart-rate monitor / vital signs panel — monospace font, dark background, each log line pulses in like a spike on a flatline
+- No boring INFO/WARN tags — just the raw message text, timestamped, line by line
+- Blood-red for error level, bone-white for info, amber for warn
+
+### New task trigger
+- Main action button: **[ BEGIN MAYHEM ]**
+- Opens a form/modal with title + description fields
+- Posts to `POST /api/tasks` with `{ title, description }`
+- On submit: button briefly reads "UNLEASHING..." before returning to idle
+
+### Settings
+- API base URL field (defaults to `https://agent.lastscrap.buzz`)
+- Cloudflare Access Client ID + Client Secret fields (masked, required for backend auth)
+- "Test connection" button that pings `/health`
+
+## API surface (server.js at agent.lastscrap.buzz)
+
+- `GET /api/tasks?status=<value>` — list tasks
+- `GET /api/tasks/:id` — single task detail
+- `GET /api/tasks/:id/logs` — log entries for a task
+- `POST /api/tasks` — create task `{ title, description }`
+- `POST /api/tasks/:id/approve` — merge PR + mark approved
+- `POST /api/tasks/:id/reject` — close PR + mark rejected `{ reason? }`
+- `GET /health` — tunnel/server health check
+
+Every request must include:
+```
+CF-Access-Client-Id: <value from settings>
+CF-Access-Client-Secret: <value from settings>
+```
+
+## Deployment context
+
+- Backend runs on Termux (Android), exposed via Cloudflare Tunnel at `agent.lastscrap.buzz`
+- Cloudflare Access sits in front — the CF headers above are required for all requests
+- Single repo (LastScrap) for v1 — no repo picker needed
+- Auth is entirely Cloudflare Access — no user login in the dashboard itself
+
+## Art assets (supply separately)
+
+The following assets should be plugged in when supplied:
+- BADGER wordmark / logo (PNG with transparency or SVG)
+- Background texture (dark, distressed — bone/concrete/torn fabric)
+- Status icons (skull, claws, cracked bone, tombstone — one per status)
+- Favicon (BADGER skull or claw mark)
+- Heart-rate baseline SVG for the Damage Report panel
+
+If assets aren't supplied yet, use CSS-only placeholders in the same
+aesthetic (deep black bg, blood-red `#8B0000` accents, bone `#E8DCC8`
+text, distressed/torn border treatments) so the vibe is right even
+before final art lands.
 
 ## Explicitly out of scope for v1
 
 - Multi-repo / multi-project support
-- Auth/user management beyond Cloudflare Access
-- Editing agent-generated code from within the dashboard (review on
-  GitHub, decide here)
+- User accounts or auth beyond Cloudflare Access
+- Editing agent-generated code from within the dashboard
+- Real-time log streaming (polling every 3–5s is fine)
